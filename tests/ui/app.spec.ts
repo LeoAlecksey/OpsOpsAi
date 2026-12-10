@@ -32,6 +32,8 @@ test("first run without a model invites to install one", async ({ page }) => {
   await open(page, { models: [model("qwen3.5-4b", "Qwen3.5 4B", "good")] });
   await expect(page.locator("#model-name")).toHaveText("Модель не выбрана");
   await expect(page.locator("#empty-models")).toBeVisible();
+  await expect(page.locator("#first-steps")).toBeVisible();
+  await expect(page.locator("#first-steps li")).toHaveCount(3);
   await expect(page.locator("#send")).toBeDisabled();
 });
 
@@ -57,6 +59,7 @@ test("installing a model shows progress and makes it the chat model", async ({ p
   await expect(page.locator(".in-use")).toHaveText("Используется");
   await page.locator("#close-models").click();
   await expect(page.locator("#model-name")).toHaveText("Qwen3.5 4B");
+  await expect(page.locator("#first-steps")).toBeHidden();
 });
 
 test("a message gets a streamed Markdown answer and lands in the history", async ({ page }) => {
@@ -90,6 +93,41 @@ test("model output is never trusted as HTML", async ({ page }) => {
   await expect(page.locator(".msg.assistant .md")).toContainText("текст");
   expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
   expect(await page.locator(".msg.assistant .md script, .msg.assistant .md img[onerror]").count()).toBe(0);
+});
+
+test("a link in an answer opens in the system browser, not in the app window", async ({ page }) => {
+  await open(page, {
+    models: [model("qwen3.5-4b", "Qwen3.5 4B", "good", { installed: true })],
+    selected: "qwen3.5-4b",
+    answer: ["Смотри [сайт](https://example.com/docs)."],
+  });
+  await page.locator("#prompt").fill("дай ссылку");
+  await page.locator("#send").click();
+  const link = page.locator(".msg.assistant .md a");
+  await expect(link).toHaveAttribute("href", "https://example.com/docs");
+  await link.click();
+  const opened = await page.evaluate(() => (window as unknown as { __MOCK_STATE__: { opened?: string[] } }).__MOCK_STATE__.opened);
+  expect(opened).toEqual(["https://example.com/docs"]);
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("a fifth picture in one message is shown as not sent", async ({ page }) => {
+  const picture = { name: "p.png", kind: "image", content: "data:image/png;base64,AAAA", files: 1, truncated: false, problem: null };
+  await open(page, {
+    models: [model("qwen3.5-4b", "Qwen3.5 4B", "good", { installed: true })],
+    selected: "qwen3.5-4b",
+    attachments: Array.from({ length: 5 }, (_, i) => ({ ...picture, name: `p${i}.png` })),
+  });
+  await page.locator("#attach-file").click();
+  await expect(page.locator("#attachments .chip")).toHaveCount(5);
+  await expect(page.locator("#attachments .chip-bad")).toHaveCount(1);
+  await expect(page.locator("#attachments .chip-bad")).toContainText("не больше 4 картинок");
+
+  await page.locator("#prompt").fill("что на фото");
+  await page.locator("#prompt").press("Enter");
+  await expect(page.locator(".msg.assistant .md")).toContainText("Готово.");
+  const sent = await page.evaluate(() => (window as unknown as { __MOCK_STATE__: { lastMessages: { images: string[] }[] } }).__MOCK_STATE__.lastMessages);
+  expect(sent[1]!.images).toHaveLength(4);
 });
 
 test("attachments show as chips and their text goes to the model", async ({ page }) => {

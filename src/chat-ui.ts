@@ -5,12 +5,14 @@ import { icons } from "./icons";
 import {
   attachPick,
   chatDelete,
+  chatDraft,
   chatLoad,
   chatSave,
   chatSend,
   chatsList,
   chatStop,
   inTauri,
+  linkOpen,
   logUi,
   type Attachment,
   type Chat,
@@ -18,7 +20,7 @@ import {
   type ModelList,
   type StoredMsg,
 } from "./ipc";
-import { buildApiMessages, canSend, composeUserText, skillById, titleFrom } from "./chatlogic";
+import { buildApiMessages, canSend, composeUserText, externalLink, pictureProblem, skillById, titleFrom } from "./chatlogic";
 import { renderMarkdown } from "./markdown";
 import type { ModelsApi } from "./models-ui";
 import { escapeHtml } from "./view";
@@ -43,6 +45,7 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
   const emptyEl = $("#empty");
   const emptyText = $("#empty-text");
   const emptyModels = $<HTMLButtonElement>("#empty-models");
+  const firstSteps = $("#first-steps");
   const promptEl = $<HTMLTextAreaElement>("#prompt");
   const sendEl = $<HTMLButtonElement>("#send");
   const stopEl = $<HTMLButtonElement>("#stop");
@@ -73,6 +76,7 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
     else if (m) setStatus(m.vision ? "Готова, понимает картинки" : "Готова", "ok");
     else setStatus("Установите модель, чтобы начать", "warn");
     emptyModels.hidden = !!m || !inTauri();
+    firstSteps.hidden = emptyModels.hidden;
     emptyText.textContent = m
       ? "Локальный ИИ работает на этом компьютере. Ничего не уходит в интернет."
       : "Чтобы начать, установите модель. Приложение покажет, какие подойдут вашему компьютеру.";
@@ -171,7 +175,7 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
   const messageHtml = (m: StoredMsg, i: number) => {
     if (m.role === "user") {
       const files = m.attachments.length ? `<div class="msg-files">${m.attachments.map((n) => `<span class="chip">${icons.file}${escapeHtml(n)}</span>`).join("")}</div>` : "";
-      const imgs = m.images.length ? `<div class="msg-images">${m.images.map((src) => `<img src="${src}" alt="Прикреплённая картинка" />`).join("")}</div>` : "";
+      const imgs = m.images.length ? `<div class="msg-images">${m.images.map((src) => `<img src="${escapeHtml(src)}" alt="Прикреплённая картинка" />`).join("")}</div>` : "";
       // the attachment text is part of the content for the model; the bubble shows only what was typed
       const typed = m.content.split("\n\nВложение «")[0] ?? m.content;
       return `<div class="msg user">${imgs}${files}${typed ? `<div class="bubble">${escapeHtml(typed)}</div>` : ""}</div>`;
@@ -192,6 +196,14 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
   };
 
   messagesEl.addEventListener("click", (ev) => {
+    // a link written by the model opens in the system browser, never inside the app window
+    const a = (ev.target as HTMLElement).closest<HTMLAnchorElement>("a[href]");
+    if (a) {
+      ev.preventDefault();
+      const url = externalLink(a.getAttribute("href") ?? "");
+      if (url) void linkOpen(url).catch((e) => logUi("warn", `link: ${String(e)}`));
+      return;
+    }
     const b = (ev.target as HTMLElement).closest<HTMLButtonElement>("button[data-copy]");
     if (!b) return;
     const m = chat.messages[Number(b.dataset.copy)];
@@ -242,7 +254,15 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
   const pick = (folder: boolean) =>
     attachPick(folder)
       .then((got) => {
-        attachments.push(...got);
+        for (const a of got) {
+          const problem = a.problem ?? pictureProblem(attachments, a);
+          if (problem) {
+            a.problem = problem;
+            // a picture that would not be sent must not look like part of the message
+            if (a.kind === "image") a.content = "";
+          }
+          attachments.push(a);
+        }
         renderAttachments();
       })
       .catch((e) => logUi("error", `attach: ${String(e)}`));
@@ -271,6 +291,22 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
   });
   stopEl.addEventListener("click", () => void chatStop(chat.id));
 
+  // Full saves are serialized so an older snapshot cannot overwrite a newer one. While the answer
+  // streams, only its text goes to a small draft file: a crash or a closed window keeps the
+  // question and almost the whole answer without rewriting a chat with pictures every few seconds.
+  let saving: Promise<void> = Promise.resolve();
+  const saveChat = (): Promise<void> => {
+    chat.updated = Date.now();
+    const copy: Chat = { ...chat, messages: chat.messages.map((m) => ({ ...m })) };
+    saving = saving.then(() => chatSave(copy)).catch((e) => logUi("error", `chat_save: ${String(e)}`));
+    return saving;
+  };
+  let drafting: Promise<void> = Promise.resolve();
+  let draftAt = 0;
+  const saveAnswer = (text: string) => {
+    drafting = drafting.then(() => chatDraft(chat.id, text)).catch((e) => logUi("warn", `chat_draft: ${String(e)}`));
+  };
+
   const send = async () => {
     const model = selectedModel(list);
     if (!model || busy) return;
@@ -296,6 +332,8 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
     renderModel();
     renderMessages();
     setStatus("Запускаю модель…", "busy");
+    // the question is on disk before the model starts: a crash while it loads does not lose it
+    await saveChat();
 
     let failed: string | undefined;
     try {
@@ -305,6 +343,10 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
         if (e.delta) {
           answer.content += e.delta;
           updateLast();
+          if (Date.now() - draftAt > 2000) {
+            draftAt = Date.now();
+            saveAnswer(answer.content);
+          }
         }
         if (e.error) failed = e.error;
       });
@@ -316,12 +358,9 @@ export function mountChat(root: HTMLElement, models: ModelsApi): void {
     updateLast(failed);
     chat.updated = Date.now();
     renderModel();
-    try {
-      await chatSave(chat);
-      await reloadHistory();
-    } catch (e) {
-      logUi("error", `chat_save: ${String(e)}`);
-    }
+    await drafting;
+    await saveChat();
+    await reloadHistory();
   };
 
   // ---------- wiring ----------

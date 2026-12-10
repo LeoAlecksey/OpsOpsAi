@@ -65,6 +65,11 @@ function chat(): string {
       <section class="empty" id="empty">
         <h1>Чем помочь?</h1>
         <p id="empty-text">Локальный ИИ работает на этом компьютере. Ничего не уходит в интернет.</p>
+        <ol class="first-steps" id="first-steps" hidden>
+          <li><span class="step-n">1</span><span><b>Выберите модель</b> — приложение проверит память и покажет подходящие.</span></li>
+          <li><span class="step-n">2</span><span><b>Скачайте один раз</b> — несколько гигабайт, с проверкой подлинности.</span></li>
+          <li><span class="step-n">3</span><span><b>Общайтесь без облака</b> — после установки интернет не нужен.</span></li>
+        </ol>
         <button class="btn btn-accent" id="empty-models" type="button" hidden>${icons.chip}<span>Выбрать и установить модель</span></button>
       </section>
       <form class="composer" id="composer">

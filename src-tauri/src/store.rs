@@ -141,6 +141,29 @@ pub fn open_with_system(target: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A link from model output may only open a web page: `file:`, `javascript:` and other schemes
+/// could launch local handlers, so they are refused here, not only in the UI.
+pub fn checked_url(url: &str) -> Result<&str, String> {
+    let url = url.trim();
+    if url.is_empty() || url.len() > 2048 {
+        return Err("ссылка пустая или слишком длинная".into());
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '<' | '>' | '`')) {
+        return Err("в ссылке недопустимые символы".into());
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or_default();
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+        return Err("в ссылке нет адреса сайта".into());
+    }
+    Ok(url)
+}
+
+/// Opens an http(s) link in the system browser after checking its scheme.
+pub fn open_external_link(url: &str) -> Result<(), String> {
+    open_with_system(checked_url(url)?)
+}
+
 /// Constant-time comparison for tokens (no early exit that would leak the matching prefix).
 pub fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -237,5 +260,26 @@ mod tests {
         assert!(!ct_eq("secret", "secreT"));
         assert!(!ct_eq("secret", "secret1"));
         assert!(ct_eq("", ""));
+    }
+
+    #[test]
+    fn only_web_links_can_be_opened_from_model_output() {
+        assert_eq!(checked_url("https://example.com/a?b=1"), Ok("https://example.com/a?b=1"));
+        assert_eq!(checked_url("  http://example.com  "), Ok("http://example.com"));
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<b>x</b>",
+            "https://example.com/\nX",
+            "https://example.com\\evil",
+            "https://",
+            "http:///path",
+            "https:// example.com",
+        ] {
+            assert!(checked_url(bad).is_err(), "{bad}");
+        }
+        let long = format!("https://example.com/{}", "a".repeat(2048));
+        assert!(checked_url(&long).is_err());
     }
 }

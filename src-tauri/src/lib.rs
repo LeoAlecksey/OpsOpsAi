@@ -9,6 +9,7 @@ pub mod chat;
 pub mod diag;
 pub mod download;
 pub mod engine;
+pub mod gguf;
 pub mod history;
 pub mod hw;
 pub mod models;
@@ -35,6 +36,13 @@ pub const DONATE_URL: &str = "https://yoomoney.ru/to/4100119645604976";
 #[tauri::command]
 fn donate_open() -> Result<(), String> {
     store::open_with_system(DONATE_URL)
+}
+
+/// Opens a web link from a model answer in the system browser. The backend refuses anything that
+/// is not http(s), so model output cannot launch local handlers or files through the app.
+#[tauri::command]
+fn link_open(url: String) -> Result<(), String> {
+    store::open_external_link(&url)
 }
 
 #[tauri::command]
@@ -66,6 +74,7 @@ pub fn run() {
         .invoke_handler(diag::track(tauri::generate_handler![
             app_info,
             donate_open,
+            link_open,
             updater::update_check,
             updater::update_install,
             models::models_list,
@@ -78,6 +87,7 @@ pub fn run() {
             history::chats_list,
             history::chat_load,
             history::chat_save,
+            history::chat_draft,
             history::chat_delete,
             attach::attach_pick,
             diag::log_ui,
