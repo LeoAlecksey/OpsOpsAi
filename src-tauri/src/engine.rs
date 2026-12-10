@@ -18,6 +18,9 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+/// The engine archive is shared by all models: install it once, even if several models are queued.
+static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Stop the engine (and free the model's memory) after this long without requests.
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 
@@ -126,6 +129,17 @@ fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
 /// Downloads and unpacks the engine if it is not there yet. The sha256 comes from the catalog
 /// compiled into the app: a different archive is rejected, whatever the network says.
 pub async fn install(hw_gpu: bool, cancel: &AtomicBool, progress: &dyn download::Progress) -> Result<PathBuf, String> {
+    // Two models installed at the same time both need the one engine archive: the second must wait
+    // and then see the finished directory instead of downloading and unpacking it again.
+    with_install_lock(install_once(hw_gpu, cancel, progress)).await
+}
+
+async fn with_install_lock<T>(work: impl std::future::Future<Output = T>) -> T {
+    let _guard = INSTALL_LOCK.lock().await;
+    work.await
+}
+
+async fn install_once(hw_gpu: bool, cancel: &AtomicBool, progress: &dyn download::Progress) -> Result<PathBuf, String> {
     let gpu_build = want_gpu_build(hw_gpu);
     if let Some(bin) = engine_dir(gpu_build).ok().and_then(|d| find_server(&d)) {
         return Ok(bin);
@@ -202,10 +216,25 @@ pub enum Device {
     Cpu,
 }
 
-/// Use the full context advertised by the model metadata (llama.cpp: `--ctx-size 0`).
-/// A smaller fixed window caused long conversations and attachments to fail unnecessarily.
-pub fn ctx_size(_ram_total: u64) -> u32 {
-    0
+/// A safe context window instead of `0` (which makes llama.cpp take the whole context advertised by
+/// the model metadata, however much memory that needs). The weights and the system get their share;
+/// of what remains, half is left for the KV cache and half for the runtime buffers.
+pub fn ctx_size(ram_total: u64, weights_bytes: u64, shape: Option<crate::gguf::ModelShape>) -> u32 {
+    const RESERVE: u64 = 5 * (1 << 30) / 2;
+    const MAX_CTX: u64 = 16_384;
+    const MIN_CTX: u64 = 2_048;
+    /// Used when the GGUF metadata could not be read: about the KV cache of a 7B model at FP16.
+    const FALLBACK_KV: u64 = 512 * 1024;
+
+    let (kv_per_token, trained_ctx) = match shape {
+        Some(shape) => (shape.kv_per_token, shape.trained_ctx),
+        None => (FALLBACK_KV, None),
+    };
+    let free = ram_total.saturating_sub(weights_bytes).saturating_sub(RESERVE);
+    let by_memory = (free / 2) / kv_per_token.max(1);
+    let by_model = trained_ctx.unwrap_or(MAX_CTX).min(MAX_CTX);
+    // the model's own limit wins over the lower bound: a 1k-token model stays at 1k
+    by_memory.min(by_model).max(MIN_CTX.min(by_model)).min(u32::MAX as u64) as u32
 }
 
 /// Arguments for llama-server (without the program). Pure, so it is tested on any OS.
@@ -335,7 +364,12 @@ pub async fn ensure(app: &AppHandle, model_id: &str) -> Result<(u16, String), St
     let hw = crate::hw::detect(&store::data_dir()?);
     let gpu = settings().gpu && hw.gpu && !state.gpu_failed.load(Ordering::Relaxed);
     let bin = installed_binary(want_gpu_build(hw.gpu)).ok_or("движок не установлен — установите модель ещё раз")?;
-    let ctx = ctx_size(hw.ram_total);
+    let weights = fs::metadata(&model).map(|m| m.len()).unwrap_or(0)
+        + mmproj.as_ref().and_then(|p| fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+    let shape_path = model.clone();
+    let shape = tauri::async_runtime::spawn_blocking(move || crate::gguf::model_shape(&shape_path)).await.ok().flatten();
+    let ctx = ctx_size(hw.ram_total, weights, shape);
+    log::info!("engine: {model_id} will use a {ctx}-token context");
     let first = launch(&bin, &model, mmproj.as_deref(), ctx, if gpu { Device::Gpu } else { Device::Cpu }).await;
     let (child, port, token) = match first {
         Ok(v) => v,
@@ -445,6 +479,14 @@ mod tests {
             let p = m.mmproj.as_ref().unwrap();
             download::download(&p.url, &proj, &p.sha256, &cancel, &log("vision")).await.expect("модуль зрения не скачался");
 
+            // the real file must give a usable KV estimate and a safe context window
+            let shape = crate::gguf::model_shape(&file).expect("метаданные GGUF не прочитались");
+            assert!(shape.kv_per_token > 0, "нулевой KV-кэш на токен");
+            let weights = fs::metadata(&file).map(|m| m.len()).unwrap_or(0) + fs::metadata(&proj).map(|m| m.len()).unwrap_or(0);
+            let safe = ctx_size(8 << 30, weights, Some(shape));
+            assert!((2_048..=16_384).contains(&safe), "небезопасный контекст: {safe}");
+            eprintln!("gguf: {shape:?}, safe ctx on 8 GB: {safe}");
+
             let (mut child, port, token) = launch(&bin, &file, Some(&proj), 4096, Device::Cpu).await.expect("движок не запустился");
             let client = crate::net::loopback_client().unwrap();
             let ask = |msgs: Vec<Msg>| {
@@ -531,8 +573,46 @@ mod tests {
     }
 
     #[test]
-    fn use_the_context_size_advertised_by_the_model() {
-        assert_eq!(ctx_size(8 << 30), 0);
-        assert_eq!(ctx_size(16 << 30), 0);
+    fn the_context_window_fits_memory_and_the_model() {
+        let shape = crate::gguf::ModelShape { kv_per_token: 128 * 1024, trained_ctx: Some(32_768) };
+        let small = ctx_size(8 << 30, 3 << 30, Some(shape));
+        let large = ctx_size(32 << 30, 3 << 30, Some(shape));
+        assert!(small >= 2048, "{small}");
+        assert!(small < large, "{small} < {large}");
+        assert!(large <= 16_384, "{large}");
+
+        // never above what the model was trained for
+        let trained = crate::gguf::ModelShape { kv_per_token: 128 * 1024, trained_ctx: Some(4096) };
+        assert_eq!(ctx_size(64 << 30, 1 << 30, Some(trained)), 4096);
+        // even a tiny advertised context is respected rather than raised to the lower bound
+        let tiny = crate::gguf::ModelShape { kv_per_token: 128 * 1024, trained_ctx: Some(1024) };
+        assert_eq!(ctx_size(64 << 30, 1 << 30, Some(tiny)), 1024);
+
+        // unknown metadata falls back to a conservative estimate, but still refuses `0`
+        assert!(ctx_size(8 << 30, 3 << 30, None) > 0);
+        assert!(ctx_size(0, 0, None) >= 2048);
+    }
+
+    #[tokio::test]
+    async fn engine_installs_take_turns() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let active = active.clone();
+            let peak = peak.clone();
+            tasks.push(tokio::spawn(with_install_lock(async move {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            })));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 }

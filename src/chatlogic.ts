@@ -43,12 +43,71 @@ export function composeUserText(text: string, attachments: Attachment[]): string
   return [text.trim(), ...blocks].filter(Boolean).join("\n\n");
 }
 
+/** Pictures are the heaviest part of a request. Only the newest few are sent again: older ones
+ * were already answered, and resending the whole gallery makes every turn slower and bigger. */
+export const PICTURE_LIMIT = {
+  /** data: URL characters of all pictures in one request */
+  chars: 16 * 1024 * 1024,
+  /** messages with pictures, newest first */
+  messages: 2,
+  /** pictures in one request */
+  count: 6,
+  /** pictures the user may attach to one message */
+  perMessage: 4,
+};
+
+/** Why one more picture cannot be attached to the message being written, or null. */
+export function pictureProblem(attachments: Attachment[], picture: Attachment): string | null {
+  if (picture.kind !== "image") return null;
+  const images = attachments.filter((a) => a.kind === "image" && a.content);
+  if (images.length >= PICTURE_LIMIT.perMessage) return `не больше ${PICTURE_LIMIT.perMessage} картинок в одном сообщении`;
+  const used = images.reduce((n, a) => n + a.content.length, 0);
+  if (used + picture.content.length > PICTURE_LIMIT.chars) return "картинки слишком большие для одного сообщения";
+  return null;
+}
+
+/** Pictures to send for each history index: newest first, within the limits. */
+function picturesForRequest(history: StoredMsg[]): Map<number, string[]> {
+  const keep = new Map<number, string[]>();
+  let left = PICTURE_LIMIT.chars;
+  let count = 0;
+  let messages = 0;
+  for (let i = history.length - 1; i >= 0 && messages < PICTURE_LIMIT.messages; i--) {
+    const images = history[i]!.images;
+    if (!images.length) continue;
+    messages++;
+    const chosen: string[] = [];
+    for (const url of images) {
+      if (count >= PICTURE_LIMIT.count || url.length > left) continue;
+      chosen.push(url);
+      left -= url.length;
+      count++;
+    }
+    if (chosen.length) keep.set(i, chosen);
+  }
+  return keep;
+}
+
 /** The conversation for the model: the skill's instructions first, then the stored messages. */
 export function buildApiMessages(skill: Skill, history: StoredMsg[]): ApiMsg[] {
+  const pictures = picturesForRequest(history);
   return [
     { role: "system", content: skill.prompt, images: [] },
-    ...history.filter((m) => m.content.trim() || m.images.length).map((m) => ({ role: m.role, content: m.content, images: m.images })),
+    ...history
+      .map((m, i) => ({ m, i }))
+      .filter(({ m, i }) => m.content.trim() || pictures.has(i))
+      .map(({ m, i }) => ({ role: m.role, content: m.content, images: pictures.get(i) ?? [] })),
   ];
+}
+
+/** A web link from a model answer that may be handed to the system browser. */
+export function externalLink(href: string): string | null {
+  const url = href.trim();
+  if (url.length === 0 || url.length > 2048) return null;
+  if (!/^https?:\/\//i.test(url)) return null;
+  // a raw space, control character or shell-ish punctuation is not a valid URL
+  if (/[\s\u0000-\u001f\u007f\\"<>`]/.test(url)) return null;
+  return url;
 }
 
 /** A chat title from its first message: one line, no longer than ~48 characters. */

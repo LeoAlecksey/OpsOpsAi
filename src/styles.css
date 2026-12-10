@@ -190,6 +190,10 @@ button:disabled { cursor: not-allowed; }
   color: transparent;
 }
 .empty p { margin: 0; max-width: 460px; color: var(--text-2); }
+.first-steps { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; text-align: left; max-width: 430px; }
+.first-steps li { display: flex; gap: 10px; align-items: baseline; color: var(--text-2); font-size: 14px; }
+.first-steps b { color: var(--text); font-weight: 600; }
+.step-n { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font-size: 12px; font-weight: 600; }
 
 .composer { width: 100%; max-width: 820px; margin: 0 auto; padding: 0 20px 18px; }
 .composer-box {

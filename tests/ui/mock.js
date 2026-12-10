@@ -28,6 +28,10 @@
   const handlers = {
     app_info: () => ({ name: "OpsOpsAi", version: "0.2.0", os: "linux", arch: "x86_64" }),
     log_ui: () => null,
+    link_open: ({ url }) => {
+      (S.opened ??= []).push(url);
+      return null;
+    },
     update_check: () => ({ current: "0.2.0", available: false, version: null, notes: null }),
     models_list: () => models(),
     model_install: ({ id }) => {
@@ -48,6 +52,11 @@
     chats_list: () => (S.chats ?? []).map((c) => ({ id: c.id, title: c.title, updated: c.updated })),
     chat_save: ({ chat }) => {
       S.chats = [chat, ...(S.chats ?? []).filter((c) => c.id !== chat.id)];
+      if (S.drafts) delete S.drafts[chat.id];
+      return null;
+    },
+    chat_draft: ({ id, content }) => {
+      (S.drafts ??= {})[id] = content;
       return null;
     },
     chat_load: ({ id }) => S.chats.find((c) => c.id === id),

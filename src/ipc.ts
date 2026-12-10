@@ -26,6 +26,15 @@ export async function donateOpen(): Promise<void> {
   if (inTauri()) await invoke("donate_open");
 }
 
+/** Opens an http(s) link from a model answer in the system browser. */
+export async function linkOpen(url: string): Promise<void> {
+  if (inTauri()) {
+    await invoke("link_open", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 /** Opens the folder with the app's log files. */
 export async function logsOpen(): Promise<void> {
   if (inTauri()) await invoke("logs_open");
@@ -205,6 +214,8 @@ export async function chatsList(): Promise<ChatMeta[]> {
 }
 export const chatLoad = (id: string) => invoke<Chat>("chat_load", { id });
 export const chatSave = (chat: Chat) => invoke<void>("chat_save", { chat });
+/** A partial answer kept while it streams, so a crash does not lose it. */
+export const chatDraft = (id: string, content: string) => invoke<void>("chat_draft", { id, content });
 export const chatDelete = (id: string) => invoke<void>("chat_delete", { id });
 
 // ---------- attachments ----------

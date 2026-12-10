@@ -3,9 +3,9 @@
 OpsOpsAi uses open-source components. Their licenses remain in force for those
 components; the OpsOpsAi license (see `LICENSE`) does not apply to them.
 
-Status: **draft for the Phase 1 skeleton.** The full list with license texts will be
-generated automatically in CI (cargo-about / npm license report) before the first public
-release. Until then this file summarises what was checked on 2026-11-11.
+Status: **current for 0.2.3.** This file summarises the components the app actually
+ships or downloads. A machine-generated list with full license texts is still planned;
+until then, the license of each component is the one published by its authors.
 
 ## Code from OpsDeck
 
@@ -13,7 +13,7 @@ Fragments of `src-tauri/src/store.rs` and `src-tauri/src/diag.rs` are adapted fr
 OpsDeck (https://github.com/LeoAlecksey/opsdeck), written by the same copyright holder.
 No code by other OpsDeck contributors is included (checked with `git blame`).
 
-## Rust crates (src-tauri, 480 third-party packages in Cargo.lock)
+## Rust crates (src-tauri, 512 packages in Cargo.lock)
 
 Checked with `cargo metadata` — every package declares a license:
 
@@ -35,9 +35,10 @@ dirs (MIT OR Apache-2.0).
 
 ## npm packages (frontend)
 
-Shipped in the app: `@tauri-apps/api` (Apache-2.0 OR MIT).
-Build/test only (not shipped): vite, vitest, typescript, @tauri-apps/cli and their
-dependencies — MIT, Apache-2.0, ISC, BSD-3-Clause.
+Shipped in the app: `@tauri-apps/api` (Apache-2.0 OR MIT), `marked` (MIT) and
+`dompurify` (MPL-2.0 OR Apache-2.0; used under either). Build/test only (not shipped):
+vite, vitest, typescript, @tauri-apps/cli and their dependencies — MIT, Apache-2.0, ISC,
+BSD-3-Clause.
 
 ## Website (site/)
 
@@ -50,8 +51,18 @@ Linux builds link dynamically to the system WebKitGTK and GTK (LGPL-2.1+), decla
 package dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`). Windows uses the system
 WebView2 runtime, macOS the system WKWebView.
 
-## Not yet included
+## llama.cpp engine and AI models (downloaded on demand)
 
-The llama.cpp engine and AI models are not part of this skeleton. When added (Phase 2),
-their licenses (llama.cpp: MIT; each model: per its model card) must be listed here and
-shown to the user before a model is downloaded.
+The installer does not contain the inference engine or any model. When a model is installed,
+the app downloads:
+
+- a pinned `llama-server` build from the official
+  [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) GitHub release (MIT License),
+  verified against the SHA-256 in `src-tauri/catalog.json`;
+- the chosen GGUF model, and its `mmproj` file for vision models, from the URL in the catalog,
+  verified against its SHA-256. Each model's license is shown in the model list before
+  installation and recorded in `src-tauri/catalog.json`: Apache-2.0 for the Qwen models and the
+  Gemma Terms of Use for the Gemma models.
+
+The engine and model files remain under their own licenses; the OpsOpsAi license does not apply
+to them.

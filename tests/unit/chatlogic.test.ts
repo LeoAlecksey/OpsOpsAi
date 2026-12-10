@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { Attachment, ModelProgress, StoredMsg } from "../../src/ipc";
 import {
+  PICTURE_LIMIT,
   SKILLS,
   buildApiMessages,
   canSend,
   composeUserText,
+  externalLink,
   fitLabel,
   formatBytes,
   hardwareLine,
   installFraction,
   installProgressText,
+  pictureProblem,
   withProgress,
   type InstallProgress,
   skillById,
@@ -45,6 +48,44 @@ describe("what goes to the model", () => {
     expect(api[0]).toEqual({ role: "system", content: skillById("editor").prompt, images: [] });
     expect(api.map((m) => m.role)).toEqual(["system", "user", "assistant"]);
     expect(api[1]!.images).toHaveLength(1);
+  });
+});
+
+describe("pictures in requests", () => {
+  const pic = (n = 1) => `data:image/png;base64,${"A".repeat(n)}`;
+
+  it("only the newest messages with pictures are sent again", () => {
+    const history = [
+      msg("user", "первое", [pic(4)]),
+      msg("assistant", "ответ"),
+      msg("user", "второе", [pic(4)]),
+      msg("assistant", "ответ"),
+      msg("user", "третье", [pic(4)]),
+    ];
+    const api = buildApiMessages(skillById("chat"), history);
+    expect(api.map((m) => m.images.length)).toEqual([0, 0, 0, 1, 0, 1]);
+  });
+
+  it("a request never carries more pictures than the limit", () => {
+    const many = Array.from({ length: PICTURE_LIMIT.count + 1 }, () => pic(4));
+    const api = buildApiMessages(skillById("chat"), [msg("user", "смотри", many)]);
+    expect(api[1]!.images).toHaveLength(PICTURE_LIMIT.count);
+  });
+
+  it("a picture that does not fit the byte budget is left out, the message stays", () => {
+    const huge = pic(PICTURE_LIMIT.chars + 1);
+    const api = buildApiMessages(skillById("chat"), [msg("user", "старое", [huge]), msg("user", "новое", [pic(4)])]);
+    expect(api[1]).toMatchObject({ content: "старое", images: [] });
+    expect(api[2]!.images).toHaveLength(1);
+  });
+
+  it("the composer explains why one more picture will not be sent", () => {
+    const images = Array.from({ length: PICTURE_LIMIT.perMessage }, (_, i) => att({ name: `${i}.png`, kind: "image", content: pic(4) }));
+    expect(pictureProblem(images, att({ kind: "image", content: pic(4) }))).toContain("4 картинок");
+    const heavy = att({ kind: "image", content: pic(PICTURE_LIMIT.chars) });
+    expect(pictureProblem([heavy], att({ kind: "image", content: pic(1) }))).toContain("слишком большие");
+    expect(pictureProblem([], att({ kind: "image", content: pic(4) }))).toBeNull();
+    expect(pictureProblem(images, att({ kind: "text" }))).toBeNull();
   });
 });
 
@@ -120,5 +161,16 @@ describe("sending", () => {
     expect(canSend("", [att({ content: "" })], false, true)).toBe(false);
     expect(canSend("привет", [], true, true)).toBe(false);
     expect(canSend("привет", [], false, false)).toBe(false);
+  });
+});
+
+describe("links in answers", () => {
+  it("only web links are handed to the system browser", () => {
+    expect(externalLink("https://example.com/a?b=1")).toBe("https://example.com/a?b=1");
+    expect(externalLink("  http://example.com  ")).toBe("http://example.com");
+    for (const bad of ["", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https://example.com/\nX", "https://example.com\\evil", "https:// example.com"]) {
+      expect(externalLink(bad)).toBeNull();
+    }
+    expect(externalLink(`https://example.com/${"a".repeat(2048)}`)).toBeNull();
   });
 });
