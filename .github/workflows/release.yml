@@ -52,8 +52,9 @@ jobs:
             echo "::error::Версии не совпадают: package.json $version, tauri.conf.json $conf, Cargo.toml $cargo. Используйте npm run release -- X.Y.Z"
             exit 1
           fi
-          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Релиз v$version уже есть — выпускать нечего."
+          # a draft left by an interrupted run is not a published release: builds may reuse it
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --jq '.draft' 2>/dev/null || true)" = "false" ]; then
+            echo "Релиз v$version уже опубликован — выпускать нечего."
             echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           missing=()
@@ -67,9 +68,42 @@ jobs:
           echo "Выпускаю v$version"
           echo "release=true" >> "$GITHUB_OUTPUT"
 
+  draft:
+    name: draft release
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the draft release, created once for every build job
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: create the draft release once
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          # parallel tauri-action builds used to race here and could create two drafts with the
+          # same tag, splitting the assets between them. The draft exists before any build starts.
+          if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"$tag\" and .draft) | .id" | grep -q .; then
+            echo "Черновик $tag уже существует — используем его."
+            exit 0
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "OpsOpsAi $VERSION" \
+            --notes-file "release-notes/$VERSION.md" \
+            --target "${{ github.event.workflow_run.head_sha || github.sha }}"
+          echo "Создан черновик $tag."
+
   build:
     name: build ${{ matrix.name }}
-    needs: plan
+    needs: [plan, draft]
     if: needs.plan.outputs.release == 'true'
     permissions:
       contents: write # the draft release
